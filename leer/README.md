@@ -8,4 +8,6 @@ App web instalable (PWA) para escuchar y subrayar PDFs. Vive en `/leer/`.
 - Exporta el PDF con los subrayados en sus colores (pdf-lib), el texto (.txt) o lo copia.
 - Voz Piper en el celular (Web Worker). Si el motor deja de responder (15 s), se reinicia solo y sigue en la misma frase; el fonemizador se reinicia cada pocas páginas.
 - Quita encabezados, pies y números de página, incluidos encabezados en MAYÚSCULAS con número de página que cambian por sección.
+- PDFs escaneados: OCR dentro de la app (tesseract.js 5, español) página por página y por adelantado; se guarda en IndexedDB (`slarisOCR`) para hacerlo una sola vez. «Reconocer todo el texto ahora» en las opciones del PDF.
+- Fluidez: páginas del PDF ya dibujadas por adelantado (cambio de página inmediato) y la voz prepara la página siguiente antes de terminar la actual (sin silencio entre páginas).
 - Service worker: abre al instante y funciona sin internet una vez descargado.
