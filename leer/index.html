@@ -937,7 +937,7 @@ function resetEngine(){
   resetting=(async()=>{
     try{worker&&worker.terminate()}catch(e){}worker=null;
     for(const p of pending.values())p.no(new Error("reset"));pending.clear();
-    const v=engine.voice||S.voice;engine.ready=false;engine.voice=null;try{setNow("Reanudando la voz…")}catch(e){}
+    const v=engine.voice||S.voice;engine.ready=false;engine.voice=null;engine.warm=false;try{setNow("Reanudando la voz…")}catch(e){}
     try{await loadEngine(v)}catch(e){}
   })().finally(()=>{resetting=null});
   return resetting;
@@ -953,7 +953,7 @@ let warmJob=null;
 function warmVoice(){if(warmJob||engine.ready)return;warmJob=(async()=>{const v=await pickVoice();if(await isCached(v)){try{await loadEngine(v)}catch(e){}}})().finally(()=>{warmJob=null})}
 async function loadEngine(voice){
   if(engine.voice===voice&&engine.ready)return;
-  engine.ready=false;
+  engine.ready=false;engine.warm=false;
   const cached=await isCached(voice);
   setNow(cached?"Preparando la voz…":"Descargando la voz (solo esta vez)…");
   const path=TTS.voices[voice];
@@ -965,14 +965,18 @@ async function loadEngine(voice){
 }
 async function phonemize(texts){
   if(!texts.length)return [];
-  try{return (await rpc({type:"phon",voice:engine.cfg.espeak.voice,texts},null,20000)).ids}
-  catch(e){await resetEngine();return (await rpc({type:"phon",voice:engine.cfg.espeak.voice,texts},null,20000)).ids}
+  try{return (await rpc({type:"phon",voice:engine.cfg.espeak.voice,texts},null,60000)).ids}
+  catch(e){await resetEngine();return (await rpc({type:"phon",voice:engine.cfg.espeak.voice,texts},null,60000)).ids}
 }
 async function synth(ids,speed){
   if(!ids||ids.length<3)return null;
   let r;
-  try{r=await rpc({type:"synth",ids,speed},null,15000)}
-  catch(e){await resetEngine();r=await rpc({type:"synth",ids,speed},null,15000)}
+  /* límite según tu celular: la primera frase puede tardar mucho (el motor "calienta"); después, 4 veces lo que tarda normalmente */
+  const est=Math.max(2,ids.length*.075/Math.max(.5,speed));
+  const lim=()=>engine.warm?Math.max(30000,est*1000*Math.max(1,engine.rtf||1)*4):180000;
+  try{r=await rpc({type:"synth",ids,speed},null,lim())}
+  catch(e){await resetEngine();r=await rpc({type:"synth",ids,speed},null,lim())}
+  engine.warm=true;
   if(r.rtf)engine.rtf=r.rtf;
   return r.pcm;
 }
@@ -1102,7 +1106,7 @@ function paintPlayer(){
   if(e)$("pBar").style.width=((e.page-it.a)+(e.i+1)/Math.max(1,e.n))/(it.b-it.a+1)*100+"%";
   if("mediaSession" in navigator){try{navigator.mediaSession.metadata=new MediaMetadata({title:nm,artist:"Slaris Lector",album:e?"Página "+e.page:"",artwork:[{src:(META[P.day]||{}).thumb||"icon-512.png",sizes:"512x512"}]});navigator.mediaSession.playbackState=P.playing?"playing":"paused"}catch(x){}}
 }
-let ticker=null,lastSaved=-1;
+let ticker=null,lastSaved=-1,slowTip=false;
 function audioTick(){
   if(!P.on)return;
   const t=actx.currentTime;
@@ -1114,7 +1118,10 @@ function audioTick(){
     if($("pNow").dataset.i!==String(P.cur)){$("pNow").dataset.i=P.cur;setNow(e.t);paintPlayer();highlight(false)}
     if(P.cur!==lastSaved){lastSaved=P.cur;savePos()}
   }
-  if(P.playing&&(!e||t>=e.until)&&P.gp<P.list.length+(P.ended?0:1)&&P.cur>=P.gp-1){setNow("Preparando la siguiente frase…");$("pNow").dataset.i=""}
+  if(P.playing&&(!e||t>=e.until)&&P.gp<P.list.length+(P.ended?0:1)&&P.cur>=P.gp-1){
+    setNow(P.cur<0?"Empezando a leer… (la primera frase tarda unos segundos)":"Preparando la siguiente frase…");$("pNow").dataset.i="";
+    if(P.cur>=0&&engine.rtf>1.1&&!slowTip){slowTip=true;toast(S.voice==="es_MX-claude-high"?"Tu celular prepara esta voz más lento de lo que lee. En Aa elige «Hombre · fluida», que es más ligera.":"Tu celular va un poco lento con la voz; si hay pausas, baja la velocidad en Aa.")}
+  }
   if(P.ended&&P.gp>=P.list.length&&P.list.length&&t>=P.nextAt-.1&&P.playing){finish()}
 }
 function savePos(){
