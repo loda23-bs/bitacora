@@ -1,5 +1,5 @@
 /* Slaris Lector: abre al instante y funciona sin internet una vez descargado */
-const V="slaris-lector-v2";
+const V="slaris-lector-v3";
 const SHELL=["./","index.html","piper.js","manifest.webmanifest","icon-192.png","icon-512.png","icon-maskable.png"];
 const CDN=/^https:\/\/(cdn\.jsdelivr\.net|cdnjs\.cloudflare\.com|fonts\.googleapis\.com|fonts\.gstatic\.com)\//;
 self.addEventListener("install",e=>{e.waitUntil(caches.open(V).then(c=>c.addAll(SHELL)).then(()=>self.skipWaiting()))});

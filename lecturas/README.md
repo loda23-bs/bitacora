@@ -22,3 +22,9 @@ Plan de 5 días para leer 6 capítulos y escribir el trabajo individual (entrega
 ## Dónde se guardan las notas
 
 Siempre en el navegador (localStorage). Si entras con tu cuenta de la Bitácora, también se guardan en Supabase (tabla `notas_lectura`, solo visible para tu usuario) y se sincronizan entre dispositivos.
+
+## Lectura en Slaris Lector
+
+«▶ Leer y escuchar» abre el capítulo del día en Slaris Lector (`/leer/`) con todas sus funciones: voz sin pausas que se recupera sola, subrayado a mano, OCR, cambio de página inmediato. Lee solo el rango del día y se detiene donde termina el capítulo, antes de las notas.
+
+Los libros están en `libros/*.enc` cifrados con AES-GCM. La llave de cada libro está en la tabla privada `claves_libros` de Supabase, visible solo para las cuentas del dueño (RLS); al entrar con su cuenta, la página los descifra en el navegador y los guarda en la biblioteca de Slaris Lector.

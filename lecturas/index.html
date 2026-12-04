@@ -194,7 +194,7 @@ body.playing{padding-bottom:170px}
 <dialog id="login">
   <form id="loginForm" method="dialog">
     <h2>Entrar</h2>
-    <p>Con tu cuenta, tus notas se sincronizan entre tu celular y tu computadora. Usa el mismo correo de la Bitácora.</p>
+    <p id="lWhy">Con tu cuenta, tus notas se sincronizan y tus libros se cargan solos (protegidos, solo para ti). Usa el mismo correo de la Bitácora.</p>
     <label for="lEmail">Correo</label><input id="lEmail" type="email" autocomplete="email" required>
     <label for="lPass">Contraseña</label><input id="lPass" type="password" autocomplete="current-password" required minlength="6">
     <div class="err" id="lErr"></div>
@@ -281,8 +281,8 @@ function renderDay(){
     <div class="read">${d.items.map((it,i)=>`<div class="item"><div><div class="book">${CH[it.ch].book}</div><h3>${CH[it.ch].t}</h3><ul>${it.sec.map(s=>`<li>${s}</li>`).join("")}</ul></div>
       <div class="pages"><b>${it.p}</b><span>páginas del PDF</span></div>
       <label class="bm">Voy en la página <input type="number" inputmode="numeric" data-bm="${d.id}-${i}" value="${esc(state.bm[d.id+"-"+i])}"></label>
-      <button class="btn sm rbtn" data-read="${i}">${openItem===i?"Cerrar lectura":"Leer aquí"}</button>
-      ${openItem===i?`<div class="reader" id="reader"></div>`:""}</div>`).join("")}</div>
+      <button class="btn sm rbtn listen" data-slaris="${i}">▶ Leer y escuchar</button></div>`).join("")}</div>
+    <p class="tip" id="bookState">${bookStateText()}</p>
     <p class="tip">${d.tip}</p>
     ${timerHTML()}
     <label class="check"><input type="checkbox" id="doneBox" ${state.done[d.id]?"checked":""}> Terminé la lectura de este día</label>
@@ -814,6 +814,56 @@ function renderAcct(){
 }
 function renderAll(){renderTabs();renderDay();renderNotes();renderStats();renderAcct()}
 
+/* ---------- libros en Slaris Lector (cifrados; la llave está en tu cuenta) ---------- */
+const BOOKFILES={schwab:{id:"bk_schwab",name:"La cuarta revolución industrial (Schwab)",pages:149},baldwin:{id:"bk_baldwin",name:"La convulsión globótica (Baldwin)",pages:269}};
+let bookState="?",pendingOpen=null,booksJob=null;
+function sidb(){return new Promise((ok,no)=>{const q=indexedDB.open("lectorVozPDF",1);q.onupgradeneeded=()=>q.result.createObjectStore("files");q.onsuccess=()=>ok(q.result);q.onerror=()=>no(q.error)})}
+async function sHas(k){const db=await sidb();return new Promise(ok=>{const q=db.transaction("files").objectStore("files").count(k);q.onsuccess=()=>ok(q.result>0);q.onerror=()=>ok(false)})}
+async function sPut(k,v){const db=await sidb();return new Promise((ok,no)=>{const t=db.transaction("files","readwrite");t.objectStore("files").put(v,k);t.oncomplete=()=>ok();t.onerror=()=>no(t.error)})}
+function bookStateText(){return bookState==="ok"?"Tus libros ya están cargados en Slaris Lector ✓":bookState==="busy"?"Cargando tus libros…":bookState==="nokey"?"Esta cuenta no tiene acceso a los libros. Entra con tu cuenta loda23g5 o lodabs56.":bookState==="err"?"No se pudieron cargar los libros. Revisa tu conexión y recarga.":session?"":"Entra con tu cuenta (arriba) para cargar tus libros."}
+function paintBookState(){const el=$("bookState");if(el)el.textContent=bookStateText()}
+async function haveBooks(){try{return (await sHas("bk_schwab"))&&(await sHas("bk_baldwin"))}catch(e){return false}}
+function ensureBooks(){
+  if(booksJob)return booksJob;
+  booksJob=(async()=>{
+    if(await haveBooks()){regMeta();bookState="ok";paintBookState();return true}
+    if(!session||!sb){bookState="?";paintBookState();return false}
+    bookState="busy";paintBookState();
+    try{
+      const {data,error}=await sb.from("claves_libros").select("libro,clave");
+      if(error||!data||!data.length){bookState="nokey";paintBookState();return false}
+      for(const row of data){
+        const B=BOOKFILES[row.libro];if(!B)continue;
+        if(await sHas(B.id))continue;
+        const enc=new Uint8Array(await (await fetch("libros/"+row.libro+".enc",{cache:"force-cache"})).arrayBuffer());
+        const raw=Uint8Array.from(atob(row.clave),c=>c.charCodeAt(0));
+        const key=await crypto.subtle.importKey("raw",raw,{name:"AES-GCM"},false,["decrypt"]);
+        const pdf=await crypto.subtle.decrypt({name:"AES-GCM",iv:enc.slice(0,12)},key,enc.slice(12));
+        await sPut(B.id,pdf);
+      }
+      regMeta();bookState=(await haveBooks())?"ok":"err";paintBookState();return bookState==="ok";
+    }catch(e){bookState="err";paintBookState();return false}
+  })().finally(()=>{booksJob=null});
+  return booksJob;
+}
+function regMeta(){
+  let M={};try{M=JSON.parse(localStorage.getItem("lectorMeta")||"{}")}catch(e){}
+  for(const B of Object.values(BOOKFILES))if(!M[B.id])M[B.id]={name:B.name,pages:B.pages,added:Date.now(),last:0,noText:false};
+  try{localStorage.setItem("lectorMeta",JSON.stringify(M))}catch(e){}
+}
+async function openInSlaris(dayId,i){
+  const d=DAYS.find(x=>x.id===dayId),it=d.items[i],B=BOOKFILES[it.bk];
+  if(!(await haveBooks())){
+    if(!session){pendingOpen={d:dayId,i};$("lErr").textContent="";try{$("login").showModal()}catch(_){$("login").setAttribute("open","")}return}
+    const ok=await ensureBooks();if(!ok)return;
+  }
+  regMeta();
+  const bm=parseInt(state.bm[dayId+"-"+i],10);
+  const plan={id:B.id,a:it.a,b:it.b,end:it.end||null,title:CH[it.ch].t+" · págs. "+it.p,page:(bm>=it.a&&bm<=it.b)?bm:it.a,back:location.pathname+"#"+dayId,ts:Date.now()};
+  try{localStorage.setItem("slarisPlan",JSON.stringify(plan))}catch(e){}
+  location.href="../leer/#"+B.id;
+}
+
 /* ---------- guardar ---------- */
 function setSave(t,ok){const e=$("saveState");e.textContent=t;e.classList.toggle("ok",!!ok)}
 function persist(){
@@ -906,6 +956,8 @@ $("dayView").addEventListener("click",e=>{
   const wd=e.target.closest(".tview .w");
   if(wd){const k=+wd.dataset.k,j=+wd.dataset.j;
     if(P.on&&P.day===cur&&P.item===openItem){P.playing=true;playFrom(rPage,k,j)}else startAudio(cur,openItem,rPage,k,j);return}
+  const sl=e.target.closest("[data-slaris]");
+  if(sl){openInSlaris(cur,+sl.dataset.slaris);return}
   const rb=e.target.closest("[data-read]");
   if(rb){const i=+rb.dataset.read;openItem=openItem===i?null:i;zoom=1;renderDay();if(openItem!==null)$("reader").scrollIntoView({block:"start"});return}
   const nb=e.target.closest("[data-nav]");if(nb){nav(+nb.dataset.nav);return}
@@ -931,7 +983,7 @@ $("loginForm").addEventListener("submit",async e=>{
   try{
     const {data,error}=await sb.auth.signInWithPassword({email:$("lEmail").value.trim(),password:$("lPass").value});
     if(error){$("lErr").textContent=error.message.includes("Invalid")?"Correo o contraseña incorrectos.":error.message}
-    else{session=data.session;$("login").close();renderAcct();await pullRemote()}
+    else{session=data.session;$("login").close();renderAcct();await pullRemote();ensureBooks().then(()=>{if(pendingOpen){const o=pendingOpen;pendingOpen=null;openInSlaris(o.d,o.i)}})}
   }catch(err){$("lErr").textContent="Sin conexión. Intenta de nuevo."}
   $("lGo").disabled=false;
 });
@@ -942,8 +994,8 @@ window.addEventListener("hashchange",()=>{const h=location.hash.slice(1);if(h===
 
 openItem=null;const h=location.hash.slice(1);cur=(h==="write"||DAYS.some(d=>d.id===h))?h:startId();
 try{if(window.supabase)sb=window.supabase.createClient(SUPABASE_URL,SUPABASE_ANON_KEY)}catch(e){sb=null}
-renderAll();setSave("Guardado en este dispositivo ✓",true);
-if(sb){(async()=>{try{const {data}=await sb.auth.getSession();session=data.session;renderAcct();if(session)await pullRemote()}catch(e){}})()}
+renderAll();setSave("Guardado en este dispositivo ✓",true);ensureBooks();
+if(sb){(async()=>{try{const {data}=await sb.auth.getSession();session=data.session;renderAcct();if(session){await pullRemote();ensureBooks()}}catch(e){}})()}
 }
 </script>
 </body>
