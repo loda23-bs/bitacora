@@ -236,7 +236,7 @@ body.pen .tv,body.pen #ov{touch-action:none;cursor:crosshair}
   <button class="ib x" data-close aria-label="Cerrar">✕</button><div class="grab"></div><h3>Apariencia y voz</h3>
   <div class="opt"><div class="lbl">Tema</div><div class="chips" id="themeChips"><button class="chip" data-theme-set="claro">Claro</button><button class="chip" data-theme-set="sepia">Sepia</button><button class="chip" data-theme-set="oscuro">Oscuro</button></div></div>
   <div class="opt"><div class="lbl">Tamaño de letra<small>Vista Texto</small></div><div class="chips"><button class="chip" id="fsDown">A−</button><span id="fsVal" style="align-self:center;min-width:34px;text-align:center">20</span><button class="chip" id="fsUp">A+</button></div></div>
-  <div class="opt"><div class="lbl">Voz<small>Se descarga una vez (unos 60 MB)</small></div><div class="chips" id="voiceChips"><button class="chip" data-voice="es_MX-ald-medium">Hombre · fluida</button><button class="chip" data-voice="es_MX-claude-high">Mujer · detallada</button></div></div>
+  <div class="opt"><div class="lbl">Voz</div><div class="chips" id="voiceChips"><button class="chip" data-voice="es_MX-ald-medium">Hombre · fluida</button><button class="chip" data-voice="es_MX-claude-high">Mujer · detallada</button></div></div>
   <div class="opt"><div class="lbl">Velocidad</div><div class="chips" id="rateChips"></div></div>
   <div class="opt"><div class="lbl">Instalar como app<small>Desde el menú ⋮ de Chrome: «Agregar a la pantalla principal»</small></div><button class="chip" id="installBtn" hidden>Instalar</button></div>
 </div>
@@ -268,7 +268,8 @@ const OLD=(()=>{try{return JSON.parse(localStorage.getItem("lectorVoz")||"{}")}c
 let S={pos:{},audio:{},rate:"1",voice:"es_MX-ald-medium",theme:"claro",fs:20,view:"texto",color:"y",hl:{},mig:{},zoom:1};
 (()=>{let raw=null;try{raw=localStorage.getItem(KEY)}catch(e){}
   if(raw){try{Object.assign(S,JSON.parse(raw))}catch(e){}}
-  else{S.pos=OLD.pos||{};S.audio=OLD.audio||{};S.rate=OLD.audioRate||"1";S.voice=OLD.audioVoice||S.voice}})();
+  else{S.pos=OLD.pos||{};S.audio=OLD.audio||{};S.rate=OLD.audioRate||"1";S.voice=OLD.audioVoice||S.voice;
+    try{const pl=JSON.parse(localStorage.getItem("planLecturas")||"{}");if(!OLD.audioVoice&&pl.audioVoice)S.voice=pl.audioVoice;if(!OLD.audioRate&&pl.audioRate)S.rate=pl.audioRate}catch(e){}}})();
 let saveT=null;
 function save(now){clearTimeout(saveT);const f=()=>{try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){}};if(now)f();else saveT=setTimeout(f,300)}
 const state=S;function persist(){save()}
@@ -446,6 +447,7 @@ async function openDoc(id){
   if(PLAN&&PLAN.id===id){if(pl)rPage=pl.page||pl.a;$("planBar").hidden=false;$("planT").textContent=PLAN.title}else $("planBar").hidden=true;
   try{history.pushState({r:1},"","#"+id)}catch(e){}
   paintChrome();drawPage();
+  setTimeout(()=>{try{warmVoice()}catch(e){}},1200);
 }
 function closeDoc(fromPop){
   if(PLAN&&PLAN.id===cur&&PLAN.back){const b=PLAN.back;PLAN=null;location.href=b;return}
@@ -940,13 +942,23 @@ function resetEngine(){
   })().finally(()=>{resetting=null});
   return resetting;
 }
+async function isCached(voice){try{const c=await caches.open("voces-piper-v1");return !!(await c.match(TTS.hf+TTS.voices[voice]))}catch(e){return false}}
+/* usa la voz que ya está guardada en el celular, salvo que la cambies a propósito */
+async function pickVoice(){
+  if(S.voiceSet||await isCached(S.voice))return S.voice;
+  for(const v of Object.keys(TTS.voices))if(await isCached(v)){S.voice=v;save();return v}
+  return S.voice;
+}
+let warmJob=null;
+function warmVoice(){if(warmJob||engine.ready)return;warmJob=(async()=>{const v=await pickVoice();if(await isCached(v)){try{await loadEngine(v)}catch(e){}}})().finally(()=>{warmJob=null})}
 async function loadEngine(voice){
   if(engine.voice===voice&&engine.ready)return;
   engine.ready=false;
-  setNow("Descargando la voz por primera vez (unos 60 MB). Después ya queda guardada…");
+  const cached=await isCached(voice);
+  setNow(cached?"Preparando la voz…":"Descargando la voz (solo esta vez)…");
   const path=TTS.voices[voice];
   const cfg=JSON.parse(new TextDecoder().decode(await cachedFetch(TTS.hf+path+".json")));
-  const model=await cachedFetch(TTS.hf+path,(g,t)=>{setNow("Descargando la voz: "+(t?Math.round(g/t*100)+"%":Math.round(g/1048576)+" MB")+" (solo la primera vez)");$("pBar").style.width=(t?g/t*100:0)+"%"});
+  const model=await cachedFetch(TTS.hf+path,(g,t)=>{if(!cached){setNow("Descargando la voz (solo esta vez): "+(t?Math.round(g/t*100)+"%":Math.round(g/1048576)+" MB"));$("pBar").style.width=(t?g/t*100:0)+"%"}});
   setNow("Preparando la voz…");
   await rpc({type:"init",ort:TTS.ort,wasm:TTS.wasm,piper:new URL("piper.js",location.href).href,cfg,model},[model],180000);
   engine.cfg=cfg;engine.voice=voice;engine.ready=true;
@@ -1138,7 +1150,7 @@ async function startAudio(day,item,page,idx,word){
   P.on=true;P.day=day;P.item=item;P.speed=+S.rate;
   $("player").hidden=false;$("listenBtn").hidden=true;
   paintPlayer();
-  try{await loadEngine(S.voice)}catch(e){setNow("No se pudo descargar la voz. Revisa tu conexión a internet y toca ▶.");P.playing=false;P.retry={page:page||1,idx:idx||0};paintPlayer();return}
+  try{if(warmJob)await warmJob;await loadEngine(await pickVoice())}catch(e){setNow("No se pudo preparar la voz. Revisa tu conexión a internet y toca ▶.");P.playing=false;P.retry={page:page||1,idx:idx||0};paintPlayer();return}
   const saved=S.audio[day+"-"+item];
   const it=pItem();
   if(idx!==undefined)return playFrom(page,idx,word||0);
@@ -1194,7 +1206,7 @@ function paintAa(){
 }
 $("aaSheet").addEventListener("click",async e=>{
   const t=e.target.closest("[data-theme-set]");if(t){S.theme=t.dataset.themeSet;document.documentElement.dataset.theme=S.theme;save();paintAa();return}
-  const v=e.target.closest("[data-voice]");if(v){S.voice=v.dataset.voice;save();paintAa();if(P.on){P.gen++;stopSources();setNow("Cambiando de voz…");try{await loadEngine(S.voice);restartHere()}catch(x){setNow("No se pudo descargar esa voz. Revisa tu conexión.")}}return}
+  const v=e.target.closest("[data-voice]");if(v){S.voice=v.dataset.voice;S.voiceSet=true;save();paintAa();if(P.on){P.gen++;stopSources();setNow("Cambiando de voz…");try{await loadEngine(S.voice);restartHere()}catch(x){setNow("No se pudo descargar esa voz. Revisa tu conexión.")}}return}
   const r=e.target.closest("[data-rate]");if(r){setRate(+r.dataset.rate);return}
   if(e.target.id==="fsDown"||e.target.id==="fsUp"){S.fs=Math.max(15,Math.min(30,S.fs+(e.target.id==="fsUp"?1:-1)));save();paintAa();document.documentElement.style.setProperty("--fs",S.fs+"px");return}
   if(e.target.id==="installBtn"&&deferredInstall){deferredInstall.prompt();deferredInstall=null;$("installBtn").hidden=true}
