@@ -127,6 +127,8 @@ body.playing{padding-bottom:170px}
 @media(max-width:600px){.item{grid-template-columns:1fr;padding:14px 10px}.day{padding:16px 10px;border-left-width:5px}.pages{text-align:left}}
 @media(prefers-reduced-motion:reduce){.meter i{transition:none}}
 </style>
+<script>/* aviso si el navegador no puede ejecutar la página */
+window.addEventListener("error",function(e){try{if(document.getElementById("oldBrowser"))return;var d=document.createElement("div");d.id="oldBrowser";d.style.cssText="position:fixed;left:10px;right:10px;top:10px;z-index:99999;background:#b3261e;color:#fff;padding:14px 16px;border-radius:12px;font:15px/1.4 sans-serif";d.textContent="Algo falló en este navegador ("+(e.message||"error")+"). Actualiza Chrome o Safari e intenta de nuevo; si sigue, manda captura.";(document.body||document.documentElement).appendChild(d)}catch(x){}});</script>
 </head>
 <body>
 <header class="band">
@@ -604,7 +606,7 @@ async function pageText(bk,n,end){
 }
 /* una frase por pedazo (las muy largas se parten en comas) */
 function chunk(text){
-  const sents=text.split(/(?<=[.!?…»”)])\s+(?=[«¿¡"“(A-ZÁÉÍÓÚÑ0-9])/);
+  const sents=text.replace(/\u0001/g,"").replace(/([.!?…»”)])\s+(?=[«¿¡"“(A-ZÁÉÍÓÚÑ0-9])/g,"$1\u0001").split("\u0001");
   const out=[];
   for(let s of sents){
     s=s.trim();if(!s)continue;
@@ -957,7 +959,7 @@ $("dayView").addEventListener("click",e=>{
   if(wd){const k=+wd.dataset.k,j=+wd.dataset.j;
     if(P.on&&P.day===cur&&P.item===openItem){P.playing=true;playFrom(rPage,k,j)}else startAudio(cur,openItem,rPage,k,j);return}
   const sl=e.target.closest("[data-slaris]");
-  if(sl){openInSlaris(cur,+sl.dataset.slaris);return}
+  if(sl){const t0=sl.textContent;sl.disabled=true;sl.textContent="Cargando tus libros…";Promise.resolve(openInSlaris(cur,+sl.dataset.slaris)).finally(()=>{setTimeout(()=>{sl.disabled=false;sl.textContent=t0;paintBookState()},1500)});return}
   const rb=e.target.closest("[data-read]");
   if(rb){const i=+rb.dataset.read;openItem=openItem===i?null:i;zoom=1;renderDay();if(openItem!==null)$("reader").scrollIntoView({block:"start"});return}
   const nb=e.target.closest("[data-nav]");if(nb){nav(+nb.dataset.nav);return}
