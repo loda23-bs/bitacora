@@ -671,25 +671,39 @@ function startErrors(){
 // ====== Simulacro ======
 const EXAM_W={U1:12,U2:24,U3:34,U4:12,U5:8,U6:10};
 let EX=null;
+let XU=UNITS.map(u=>u.id);
+function xPool(units){let p=BANK.filter(q=>units.includes(q.u));if(S.onlyMat)p=p.filter(q=>q.s==='mat');return p}
+function xToggle(id){XU=XU.includes(id)?XU.filter(x=>x!==id):UNITS.map(u=>u.id).filter(x=>x===id||XU.includes(x));examSetup()}
 function examSetup(){
+  const ok=XU.length>=4;const avail=xPool(XU).length;const all=Math.max(1,Math.ceil(avail*0.9));
+  const dis=n=>(!ok||avail<n)?'disabled style="opacity:.45"':'';
   view(topBar('Simulacro')+`
   <div class="card"><h3>Como el día del examen</h3><ul class="list" style="padding-left:20px;margin-bottom:0">
   <li>Preguntas de opción múltiple con 4 incisos.</li><li>Cronómetro: tienes <b>54 segundos por pregunta</b> en promedio.</li><li>No te digo si acertaste hasta que termines.</li><li>Puedes <b>marcar 🚩</b> las dudosas y regresar con la cuadrícula.</li><li>Al terminar: calificación, desglose por unidad y revisión con explicaciones.</li></ul></div>
+  <div class="sec">Unidades (mínimo 4)</div>
+  <div class="card"><div class="chips">${UNITS.map(u=>`<button class="chip ${XU.includes(u.id)?'on':''}" onclick="xToggle('${u.id}')" title="${esc(u.title)}">U${u.n} · ${esc(u.title.split(':')[0])}</button>`).join('')}</div>
+  <p class="muted mt" style="margin-bottom:0">${ok?`<b>${avail}</b> preguntas disponibles en las unidades elegidas${S.onlyMat?' (solo material de tu maestra)':''}. Primero salen las que menos has visto, así en varios simulacros recorres todo el banco.`:`⚠️ Elige al menos 4 unidades (llevas ${XU.length}).`}</p></div>
   <div class="sec">Elige la versión</div>
   <div class="grid">
-    <button class="card mode" onclick="startExam(100,90)"><div class="ic" style="background:#fbecd0">🏁</div><div><h3>Completo · 100 preguntas · 90 min</h3><p>Distribución: U1 12 · U2 24 · U3 34 · U4 12 · U5 8 · U6 10</p></div></button>
-    <button class="card mode" onclick="startExam(50,45)"><div class="ic" style="background:#e6efff">⚡</div><div><h3>Medio · 50 preguntas · 45 min</h3><p>Mismo ritmo, mitad del tiempo.</p></div></button>
-    <button class="card mode" onclick="startExam(25,23)"><div class="ic" style="background:#e3f6ec">☕</div><div><h3>Rápido · 25 preguntas · 23 min</h3><p>Para un rato libre.</p></div></button>
+    <button class="card mode" ${dis(100)} onclick="startExam(100,90)"><div class="ic" style="background:#fbecd0">🏁</div><div><h3>Completo · 100 preguntas · 90 min</h3><p>${XU.length===UNITS.length?'Distribución: U1 12 · U2 24 · U3 34 · U4 12 · U5 8 · U6 10':'Mismo peso por unidad que el examen, repartido entre las que elegiste.'}</p></div></button>
+    <button class="card mode" ${dis(50)} onclick="startExam(50,45)"><div class="ic" style="background:#e6efff">⚡</div><div><h3>Medio · 50 preguntas · 45 min</h3><p>Mismo ritmo, mitad del tiempo.</p></div></button>
+    <button class="card mode" ${dis(25)} onclick="startExam(25,23)"><div class="ic" style="background:#e3f6ec">☕</div><div><h3>Rápido · 25 preguntas · 23 min</h3><p>Para un rato libre.</p></div></button>
+    <button class="card mode" ${dis(1)} onclick="startExam(${avail},${all})"><div class="ic" style="background:#f3e6fb">📚</div><div><h3>Todo el banco · ${avail} preguntas · ${all} min</h3><p>Todas las preguntas de las unidades elegidas, al mismo ritmo de 54 s por pregunta.</p></div></button>
   </div>${S.onlyMat?'<p class="muted mt">⚠️ Tienes activado «Solo material de tu maestra»: el simulacro usará solo esas preguntas.</p>':''}`);
 }
 const DIAG_W={U1:1,U2:2,U3:3,U4:2,U5:1,U6:1};
-function startExam(n,mins,W,diag){W=W||EXAM_W;
+// ordena poniendo primero las preguntas que menos has visto (empates al azar)
+function xFresh(pool){return pool.map(q=>[(S.qs[q.id]?S.qs[q.id].s:0)+Math.random()*0.9,q]).sort((a,b)=>a[0]-b[0]).map(x=>x[1])}
+function startExam(n,mins,W,diag){
+  const units=diag?UNITS.map(u=>u.id):XU.slice();W=W||EXAM_W;
+  if(!diag&&units.length<4){examSetup();return}
+  const full=xPool(units);n=Math.min(n,full.length);
   let chosen=[];
-  if(S.onlyMat){chosen=shuffle(BANK.filter(q=>q.s==='mat')).slice(0,n)}
+  if(S.onlyMat){chosen=xFresh(full).slice(0,n)}
   else{
-    const f=W===EXAM_W?n/100:1;let rest=[];
-    for(const u of UNITS){const pool=shuffle(BANK.filter(q=>q.u===u.id));const k=Math.round((W[u.id]||0)*f);chosen=chosen.concat(pool.slice(0,k));rest=rest.concat(pool.slice(k))}
-    rest=shuffle(rest);while(chosen.length<n&&rest.length)chosen.push(rest.pop());chosen=chosen.slice(0,n);
+    const tw=units.reduce((a,u)=>a+(W[u]||0),0)||1;let rest=[];
+    for(const u of units){const pool=xFresh(full.filter(q=>q.u===u));const k=Math.round((W[u]||0)*n/tw);chosen=chosen.concat(pool.slice(0,k));rest=rest.concat(pool.slice(k))}
+    rest=xFresh(rest);chosen=chosen.slice(0,n);while(chosen.length<n&&rest.length)chosen.push(rest.shift());
   }
   // orden: agrupado por unidad, como suelen venir los exámenes, pero aleatorio dentro de cada unidad
   const order={};UNITS.forEach((u,i)=>order[u.id]=i);
