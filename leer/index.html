@@ -50,6 +50,9 @@ h1,h2,h3{margin:0;font-family:Literata,Georgia,serif;line-height:1.1;text-wrap:b
 .cont small{opacity:.75;font-size:13px;text-transform:none}
 .cont h2{font-size:clamp(21px,4.5vw,30px);margin:4px 0 10px;overflow-wrap:anywhere}
 .prog{height:6px;border-radius:4px;background:rgba(255,255,255,.2);overflow:hidden}.prog i{display:block;height:100%;background:var(--acc);border-radius:4px}
+.ocrall{background:var(--bar);color:var(--barInk);border-radius:18px;padding:12px 16px 14px;margin:0 0 16px;box-shadow:var(--sh)}.ocrall[hidden]{display:none}
+.ocrall-h{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:10px}.ocrall-h b{display:block}.ocrall-h small{display:block;opacity:.8;font-size:13px;overflow:hidden;text-overflow:ellipsis}.ocrall-h>div{min-width:0}
+.ocrall .pill{background:rgba(255,255,255,.16);color:var(--barInk);flex:none}.ocrall .prog i{transition:width .3s}
 .cont .go{margin-top:14px;display:inline-flex;align-items:center;gap:8px;background:var(--acc);color:var(--accInk);border-radius:999px;padding:10px 18px;font-weight:700}
 .shelfh{display:flex;justify-content:space-between;align-items:center;margin:30px 0 12px}
 .shelfh h2{font-size:22px}
@@ -174,6 +177,7 @@ window.addEventListener("error",function(e){try{if(document.getElementById("oldB
 <section id="libV">
   <div class="lib">
     <div class="brand"><img src="icon-192.png" alt=""><div><h1>Slaris Lector</h1><p>Escucha y subraya tus PDFs.</p></div></div>
+    <div id="ocrAllBar" class="ocrall" hidden role="status" aria-live="polite"><div class="ocrall-h"><div><b id="ocrAllT">Reconociendo…</b><small id="ocrAllN"></small></div><button class="pill" id="ocrAllX" type="button">Cancelar</button></div><div class="prog"><i id="ocrAllP" style="width:0%"></i></div></div>
     <div id="contWrap"></div>
     <div class="shelfh"><h2>Mi biblioteca</h2><span class="note" id="libCount"></span></div>
     <div id="shelf" class="shelf"></div>
@@ -325,11 +329,20 @@ async function odbPut(k,v){try{const db=await odb();await new Promise(ok=>{const
 async function ocrWorker(){
   if(OCR.worker)return OCR.worker;
   if(!window.Tesseract)await loadScript(OCRJS);
-  OCR.worker=await Tesseract.createWorker("spa",1,{logger:m=>{if(m&&m.status==="recognizing text"){OCR.prog=m.progress||0;ocrProgress()}}});
+  OCR.worker=await Tesseract.createWorker("spa+eng",1,{logger:m=>{if(m&&m.status==="recognizing text"){OCR.prog=m.progress||0;ocrProgress()}}});
   return OCR.worker;
 }
 const isScan=id=>!!(META[id]&&META[id].noText);
 const ocrReady=(id,n)=>ocrMem.has(id+"|"+n);
+/* páginas sueltas sin texto dentro de un PDF normal (p. ej. hojas escaneadas en medio): también llevan OCR */
+const fewChars=items=>items.reduce((a,i)=>a+(i.str||"").replace(/\s+/g,"").length,0)<15;
+const lowTxt=new Map();
+async function needsOcr(id,n){
+  if(isScan(id))return true;
+  const k=id+"|"+n;if(lowTxt.has(k))return lowTxt.get(k);
+  const doc=await getDoc(id);if(!doc)return false;
+  const r=fewChars((await (await doc.getPage(n)).getTextContent()).items);lowTxt.set(k,r);return r;
+}
 function ocrPage(id,n){
   const k=id+"|"+n;if(ocrMem.has(k))return Promise.resolve(ocrMem.get(k));if(ocrPend.has(k))return ocrPend.get(k);
   const p=(async()=>{
@@ -479,7 +492,7 @@ async function drawPage(){
   cv.width=bm.c.width;cv.height=bm.c.height;cv.style.width=(bm.c.width/bm.dpr)+"px";cv.style.height=(bm.c.height/bm.dpr)+"px";
   cv.getContext("2d").drawImage(bm.c,0,0);
   $("cvw").style.width=cv.style.width;$("cvw").style.height=cv.style.height;
-  if(isScan(cur)&&!ocrReady(cur,n)){$("ocrMsg").dataset.idle="";ocrProgress()}
+  if((isScan(cur)||lowTxt.get(cur+"|"+n))&&!ocrReady(cur,n)){$("ocrMsg").dataset.idle="";ocrProgress()}
   setTimeout(()=>{if(n+1<=it.b)pageBitmap(cur,n+1,W).catch(()=>{})},250);
   prefetchAhead();
   await buildPdfLayer(it,n,bm.page,bm.page.getViewport({scale:bm.scale}));
@@ -523,7 +536,13 @@ async function tcOf(bk,n){
   const k=bk+"|"+n;if(tcCache.has(k))return tcCache.get(k);
   if(!docs[bk])await getDoc(bk);
   const pg=await docs[bk].getPage(n);const v=pg.view;
-  const items=isScan(bk)?ocrItems(await ocrPage(bk,n),v):(await pg.getTextContent()).items;
+  let items;
+  if(isScan(bk))items=ocrItems(await ocrPage(bk,n),v);
+  else{
+    items=(await pg.getTextContent()).items;
+    const low=fewChars(items);lowTxt.set(k,low);
+    if(low){try{const oi=ocrItems(await ocrPage(bk,n),v);if(oi.length)items=oi}catch(e){}}
+  }
   const r={items,y0:v[1],H:(v[3]-v[1])||792};tcCache.set(k,r);return r;
 }
 const lsig=s=>s.toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g,"").replace(/[^a-zñ]/g,"");
@@ -547,7 +566,7 @@ async function edges(bk,n){
 async function keptItems(bk,n,legacy){
   const t=await tcOf(bk,n),N=docs[bk].numPages,E=await edges(bk,n);
   const near=new Set();
-  for(const m of [n-2,n-1,n+1,n+2]){if(isScan(bk))break;if(m<1||m>N)continue;const u=await edges(bk,m);for(const z of u.cands)if(z.sig.length>=4)near.add(z.sig)}
+  for(const m of [n-2,n-1,n+1,n+2]){if(isScan(bk))break;if(m<1||m>N)continue;try{if(await needsOcr(bk,m))continue}catch(e){continue}const u=await edges(bk,m);for(const z of u.cands)if(z.sig.length>=4)near.add(z.sig)}
   const dropSet=new Set();
   for(const z of E.cands){
     const numOnly=!z.sig.length&&/^[\s\divxlcIVXLC.\-–—|·/:]+$/.test(z.txt)||/^\s*p[áa]g(ina)?\.?\s*\d+(\s*(de|of)\s*\d+)?\s*$/i.test(z.txt);
@@ -612,7 +631,9 @@ let shownPage=null,hlS=null,hlW=null,userScrollAt=0;
 ["touchmove","wheel"].forEach(ev=>window.addEventListener(ev,()=>{userScrollAt=Date.now()},{passive:true}));
 async function renderTextPage(){
   const it=curItem(),n=rPage;let m;
-  if(isScan(cur)&&!ocrReady(cur,n))$("pageBox").innerHTML=`<div class="paper"><div class="pnum"><span>Página ${n}</span><span></span></div><p class="empty-page" id="ocrMsg" data-idle="Preparando la página…">Preparando la página…</p><div class="skel"></div><div class="skel"></div><div class="skel s2"></div></div>`,ocrProgress();
+  let needO=isScan(cur);
+  if(!needO&&!modelCache.has(it.bk+"|"+n)&&!ocrReady(cur,n)){try{needO=await needsOcr(it.bk,n)}catch(e){}if(n!==rPage||view!=="texto"||openItem===null)return}
+  if(needO&&!ocrReady(cur,n))$("pageBox").innerHTML=`<div class="paper"><div class="pnum"><span>Página ${n}</span><span></span></div><p class="empty-page" id="ocrMsg" data-idle="Preparando la página…">Preparando la página…</p><div class="skel"></div><div class="skel"></div><div class="skel s2"></div></div>`,ocrProgress();
   prefetchAhead();
   try{m=await model(it.bk,n)}catch(e){$("pageBox").innerHTML=`<div class="paper"><p class="empty-page">No se pudo leer esta página.</p></div>`;return}
   if(n!==rPage||view!=="texto"||openItem===null)return;
@@ -1223,12 +1244,28 @@ $("aaSheet").addEventListener("click",async e=>{
 let deferredInstall=null;
 window.addEventListener("beforeinstallprompt",e=>{e.preventDefault();deferredInstall=e;$("installBtn").hidden=false});
 
-async function ocrAll(id){
-  try{await getDoc(id)}catch(e){return}
-  const N=META[id].pages;let done=0;
-  toast("Reconociendo el texto de «"+META[id].name+"»… puedes seguir usando la app");
-  for(let n=1;n<=N;n++){try{await ocrPage(id,n)}catch(e){}done++;if(done%5===0||done===N)toast("Texto reconocido: "+done+" de "+N+" páginas")}
+/* «Reconocer todo el texto ahora»: barra en la biblioteca con Cancelar; lo ya reconocido queda guardado y al volver a iniciar sigue donde se quedó */
+const OALL={id:null,stop:false};
+function ocrBar(done,N){
+  const b=$("ocrAllBar");if(!OALL.id){b.hidden=true;return}
+  b.hidden=false;$("ocrAllT").textContent="Reconociendo: "+done+" de "+N+" páginas";
+  $("ocrAllN").textContent="«"+((META[OALL.id]||{}).name||"")+"»";$("ocrAllP").style.width=(N?Math.round(done/N*100):0)+"%";
 }
+async function ocrAll(id){
+  if(OALL.id){toast(OALL.id===id?"Ya se está reconociendo este PDF":"Espera a que termine el otro PDF o cancélalo");return}
+  try{if(!await getDoc(id))return}catch(e){return}
+  const N=META[id].pages;let done=0,did=0;
+  OALL.id=id;OALL.stop=false;ocrBar(0,N);
+  for(let n=1;n<=N&&!OALL.stop&&META[id];n++){
+    try{if(await needsOcr(id,n)){await ocrPage(id,n);did++}}catch(e){}
+    done++;if(!OALL.stop)ocrBar(done,N);
+  }
+  const stopped=OALL.stop;OALL.id=null;OALL.stop=false;ocrBar(0,0);
+  if(!META[id])return;
+  if(stopped)toast("Detenido en la página "+done+" de "+N+". Lo reconocido se queda guardado.");
+  else toast(did?"Listo: texto reconocido en todo «"+META[id].name+"»":"Este PDF ya tenía texto en todas sus páginas");
+}
+$("ocrAllX").addEventListener("click",()=>{if(!OALL.id)return;OALL.stop=true;$("ocrAllT").textContent="Deteniendo…"});
 
 /* ---------- eventos ---------- */
 $("upFile").addEventListener("change",async e=>{const f=[...e.target.files];e.target.value="";if(f.length){const id=await addFiles(f);if(id&&f.length===1)openDoc(id)}});
@@ -1239,7 +1276,7 @@ window.addEventListener("dragleave",()=>{if(--dragN<=0){dragN=0;$("drop").hidden
 window.addEventListener("drop",e=>{if(openItem!==null)return;e.preventDefault();dragN=0;$("drop").hidden=true;const f=[...(e.dataTransfer?.files||[])];if(f.length)addFiles(f)});
 $("libV").addEventListener("click",e=>{
   const mo=e.target.closest("[data-more]");if(mo){const id=mo.dataset.more;$("docName").textContent=META[id].name;
-    $("docActs").innerHTML=`<button class="pill pri" data-open="${id}">Abrir</button>${isScan(id)?`<button class="pill" data-ocrall="${id}">Reconocer todo el texto ahora</button>`:""}<button class="pill" data-del="${id}">Borrar de la biblioteca</button>`;showSheet("docSheet");return}
+    $("docActs").innerHTML=`<button class="pill pri" data-open="${id}">Abrir</button><button class="pill" data-ocrall="${id}">Reconocer todo el texto ahora</button><button class="pill" data-del="${id}">Borrar de la biblioteca</button>`;showSheet("docSheet");return}
   const o=e.target.closest("[data-open]");if(o){openDoc(o.dataset.open);return}
 });
 $("docSheet").addEventListener("click",async e=>{
